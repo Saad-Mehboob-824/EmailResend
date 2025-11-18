@@ -1,40 +1,61 @@
-// Serverless function to send a contact email via Resend API
-// Place this file at /api/send-email for Vercel/Netlify serverless platforms
-
 'use strict';
 
-const path = require('path');
-const fs = require('fs');
+/*
+  Serverless handler for Vercel / Netlify.
+  - Reads template from api/contact_email.html (if present)
+  - Sends email via Resend (API key in RESEND_API_KEY)
+  - Uses CONTACT_RECIPIENT and optional SEND_FROM env vars
+  - Sets CORS headers for specified origins and handles preflight
+*/
 
-export default async function handler(req, res) {
-  // Allowed origins: add your GitHub Pages origin or custom domain here
+const fs = require('fs');
+const path = require('path');
+
+// Load local .env for testing when available (optional)
+if (process.env.NODE_ENV !== 'production') {
+  try { require('dotenv').config(); } catch (e) { /* dotenv optional */ }
+}
+
+// Use global fetch if available (Vercel), otherwise try node-fetch
+let fetchFn = global.fetch;
+if (!fetchFn) {
+  try { fetchFn = require('node-fetch'); } catch (e) { /* node-fetch optional */ }
+}
+
+async function handler(req, res) {
+  // Allowed origins — add your exact GitHub Pages/custom domain(s) here
   const allowedOrigins = [
-    'https://your-username.github.io',   // <-- replace with your GitHub Pages origin
     'https://vortyxtech.online',
     'https://www.vortyxtech.online',
-    'http://localhost:3000',             // vercel dev
-    'http://localhost:8000'              // local static server
+    'https://your-username.github.io', // replace if needed
+    'http://localhost:3000',           // vercel dev
+    'http://127.0.0.1:3004',           // local preview you used
+    'http://localhost:8000'            // static server
   ];
 
-  const origin = req.headers.origin;
-  if (origin && allowedOrigins.includes(origin)) {
+  const originHeader = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : null);
+  const origin = originHeader && allowedOrigins.includes(originHeader) ? originHeader : null;
+
+  // Always set CORS headers early so preflight receives them
+  if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
   } else {
-    // restrict unknown origins
     res.setHeader('Access-Control-Allow-Origin', 'null');
   }
   res.setHeader('Access-Control-Allow-Methods', 'OPTIONS, POST');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  res.setHeader('Access-Control-Max-Age', '600');
 
-  // Handle preflight OPTIONS
+  // Preflight
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
 
-  // Only accept POST
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
 
-  // Ensure body available across runtimes
+  // Parse body (works in Vercel and other runtimes)
   let body = req.body;
   if (!body) {
     try {
@@ -45,7 +66,7 @@ export default async function handler(req, res) {
         req.on('error', reject);
       });
       body = raw ? JSON.parse(raw) : {};
-    } catch (e) {
+    } catch (err) {
       body = {};
     }
   }
@@ -58,7 +79,7 @@ export default async function handler(req, res) {
 
   const API_KEY = process.env.RESEND_API_KEY;
   const RECIPIENT = process.env.CONTACT_RECIPIENT;
-  const SENDER = process.env.SEND_FROM || 'noreply@vortyxtech.ai';
+  const SENDER = process.env.SEND_FROM || `noreply@${(new URL(origin || 'https://vortyxtech.online')).hostname}`;
 
   if (!API_KEY) return res.status(500).json({ error: 'RESEND_API_KEY is not set in environment' });
   if (!RECIPIENT) return res.status(500).json({ error: 'CONTACT_RECIPIENT is not set in environment' });
@@ -73,27 +94,27 @@ export default async function handler(req, res) {
       htmlTemplate = null;
     }
 
-    const escape = (v) => (v ? String(v).replace(/</g, '&lt;').replace(/>/g, '&gt;') : '');
+    const escape = (v) => (v ? String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '');
 
-    const html = (htmlTemplate ?
-      htmlTemplate.replace(/{{firstName}}/g, escape(firstName))
-                  .replace(/{{lastName}}/g, escape(lastName || ''))
-                  .replace(/{{email}}/g, escape(email))
-                  .replace(/{{company}}/g, escape(company || ''))
-                  .replace(/{{message}}/g, escape(message))
-                  .replace(/{{pageUrl}}/g, escape(pageUrl || 'website'))
+    const html = (htmlTemplate
+      ? htmlTemplate
+          .replace(/{{firstName}}/g, escape(firstName))
+          .replace(/{{lastName}}/g, escape(lastName || ''))
+          .replace(/{{email}}/g, escape(email))
+          .replace(/{{company}}/g, escape(company || ''))
+          .replace(/{{message}}/g, escape(message))
+          .replace(/{{pageUrl}}/g, escape(pageUrl || 'website'))
       : `
-      <div style="font-family: Inter, system-ui, -apple-system; color: #111; padding: 18px;">
-        <h2>New contact: ${escape(firstName)} ${escape(lastName || '')}</h2>
-        <p><strong>Email:</strong> ${escape(email)}</p>
-        <p><strong>Company:</strong> ${escape(company || '')}</p>
-        <p><strong>Message:</strong></p>
-        <div style="white-space:pre-wrap; border-left: 3px solid #eee; padding-left: 12px; margin-top: 8px;">${escape(message)}</div>
-        <p style="margin-top:8px; color:#666; font-size:12px;">Page: ${escape(pageUrl || 'website')}</p>
-      </div>
-    `);
+        <div style="font-family: Inter, system-ui, -apple-system; color: #111; padding: 18px;">
+          <h2>New contact: ${escape(firstName)} ${escape(lastName || '')}</h2>
+          <p><strong>Email:</strong> ${escape(email)}</p>
+          <p><strong>Company:</strong> ${escape(company || '')}</p>
+          <p><strong>Message:</strong></p>
+          <div style="white-space:pre-wrap; border-left: 3px solid #eee; padding-left: 12px; margin-top: 8px;">${escape(message)}</div>
+          <p style="margin-top:8px; color:#666; font-size:12px;">Page: ${escape(pageUrl || 'website')}</p>
+        </div>
+      `);
 
-    // Send email via Resend
     const payload = {
       from: SENDER,
       to: RECIPIENT,
@@ -101,7 +122,12 @@ export default async function handler(req, res) {
       html
     };
 
-    const r = await fetch('https://api.resend.com/emails', {
+    if (!fetchFn) {
+      console.error('No fetch available in runtime and node-fetch not installed');
+      return res.status(500).json({ error: 'Server missing fetch implementation' });
+    }
+
+    const r = await fetchFn('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${API_KEY}`,
@@ -111,7 +137,7 @@ export default async function handler(req, res) {
     });
 
     if (!r.ok) {
-      const text = await r.text();
+      const text = await r.text().catch(() => '');
       console.error('Resend API error', r.status, text);
       return res.status(502).json({ ok: false, error: 'Failed to send email' });
     }
@@ -121,4 +147,7 @@ export default async function handler(req, res) {
     console.error(err);
     return res.status(500).json({ ok: false, error: 'Internal server error' });
   }
-};
+}
+
+// Export for CommonJS (Vercel supports both; using CommonJS ensures compatibility)
+module.exports = handler;
