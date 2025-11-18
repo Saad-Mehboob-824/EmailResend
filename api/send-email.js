@@ -1,4 +1,4 @@
-'use strict';
+"use strict";
 
 /*
   Serverless handler for Vercel / Netlify.
